@@ -27,7 +27,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/Select";
-import { AddMediaModal } from "@/components/AddMediaModal";
+import {
+  AddMediaModal,
+  ExistingListItem,
+  existingItemKey,
+} from "@/components/AddMediaModal";
 import { MediaCard } from "@/components/media-card/MediaCard";
 import { ShareListDialog } from "@/components/ShareListDialog";
 import { EditListDialog } from "@/components/EditListDialog";
@@ -77,6 +81,7 @@ import { convertToCSV, downloadFile, generateFilename } from "@/lib/export";
 import { todayLocalISO } from "@/lib/dates";
 import {
   classifyDashboardItems,
+  findDashboardTab,
   getDefaultDashboardTab,
   getHaventStartedCount,
   getLastActivityAt,
@@ -132,10 +137,12 @@ function DashboardCardGrid({
   items,
   canEdit,
   newSeasonIds,
+  highlightedId,
 }: {
   items: ListItemWithMedia[];
   canEdit: boolean;
   newSeasonIds?: Set<string>;
+  highlightedId?: string | null;
 }) {
   if (items.length === 0) return null;
 
@@ -146,7 +153,11 @@ function DashboardCardGrid({
         return (
           <div
             key={item._id}
+            data-list-item-id={item._id}
             className={cn(
+              "rounded-xl scroll-mt-4 transition-shadow duration-700",
+              item._id === highlightedId &&
+                "ring-2 ring-primary ring-offset-2 ring-offset-background",
               isNewSeason &&
                 "rounded-xl ring-2 ring-[var(--primary-400)] dark:ring-[var(--primary-500)] ring-offset-2 ring-offset-background"
             )}
@@ -416,6 +427,19 @@ export default function DashboardPage() {
 
 
   const selectedList = lists?.find((list) => list._id === selectedListId);
+
+  // Lets the add modal flag search results that are already in this list
+  const existingItems = useMemo(() => {
+    const map = new Map<string, ExistingListItem>();
+    for (const item of listItems ?? []) {
+      if (!item.media) continue;
+      map.set(existingItemKey(item.media.type, item.media.tmdbId), {
+        mediaId: item.mediaId,
+        status: item.status,
+      });
+    }
+    return map;
+  }, [listItems]);
   const currentSort = selectedListId
     ? (sortByPerList[selectedListId.toString()] ?? "updated")
     : "updated";
@@ -476,6 +500,63 @@ export default function DashboardPage() {
   }, [sections, selectedListId, tabInitializedForList, typeFilter]);
 
   const showCurrentTab = typeFilter !== "movie";
+
+  // After adding a title, jump to its card: switch to its type and tab,
+  // scroll it into view and highlight it briefly.
+  const [pendingRevealMediaId, setPendingRevealMediaId] =
+    useState<Id<"media"> | null>(null);
+  const [highlightedItemId, setHighlightedItemId] = useState<string | null>(
+    null
+  );
+
+  const handleRevealMedia = useCallback(
+    (mediaId: Id<"media">, type: TypeFilter) => {
+      setTypeFilter(type);
+      setPendingRevealMediaId(mediaId);
+    },
+    []
+  );
+
+  // Wait for the new item to arrive from the live query, then reveal it
+  useEffect(() => {
+    if (!pendingRevealMediaId || !sections || !stableItems) return;
+    const item = stableItems.find((i) => i.mediaId === pendingRevealMediaId);
+    if (!item) return;
+    const tab = findDashboardTab(sections, item._id);
+    if (!tab) return;
+    setActiveTab(tab);
+    setHighlightedItemId(item._id);
+    setPendingRevealMediaId(null);
+  }, [pendingRevealMediaId, sections, stableItems]);
+
+  useEffect(() => {
+    if (!highlightedItemId) return;
+    // The card may need a frame or two to mount (tab switch, section opening)
+    let frame = 0;
+    let attempts = 0;
+    const tryScroll = () => {
+      const el = document.querySelector(
+        `[data-list-item-id="${highlightedItemId}"]`
+      );
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      } else if (attempts++ < 20) {
+        frame = requestAnimationFrame(tryScroll);
+      }
+    };
+    frame = requestAnimationFrame(tryScroll);
+    const clear = setTimeout(() => setHighlightedItemId(null), 2500);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(clear);
+    };
+  }, [highlightedItemId]);
+
+  // Drop a pending reveal if the user switches lists before it lands
+  useEffect(() => {
+    setPendingRevealMediaId(null);
+    setHighlightedItemId(null);
+  }, [selectedListId]);
 
   const tabCounts = useMemo(() => {
     if (!sections) return undefined;
@@ -628,6 +709,9 @@ export default function DashboardPage() {
     const awaitingReleaseItems = sections.awaitingRelease.map((e) => e.item);
     const comingSoonItems = sections.haventStartedComingSoon.map((e) => e.item);
     const haventStartedCount = getHaventStartedCount(sections);
+    const containsHighlight = (items: ListItemWithMedia[]) =>
+      highlightedItemId !== null &&
+      items.some((i) => i._id === highlightedItemId);
 
     return (
       <>
@@ -648,6 +732,7 @@ export default function DashboardPage() {
               {sections.watchingNow.length > 0 && (
                 <WatchSubSection
                   title="Watching Now"
+                  forceOpen={containsHighlight(watchingNowItems)}
                   count={sections.watchingNow.length}
                   defaultOpen={true}
                 >
@@ -656,6 +741,7 @@ export default function DashboardPage() {
                       items={watchingNowItems}
                       canEdit={canEdit}
                       newSeasonIds={newSeasonIds}
+                      highlightedId={highlightedItemId}
                     />
                   </div>
                 </WatchSubSection>
@@ -663,6 +749,7 @@ export default function DashboardPage() {
               {sections.awaitingRelease.length > 0 && (
                 <WatchSubSection
                   title="Awaiting Release"
+                  forceOpen={containsHighlight(awaitingReleaseItems)}
                   count={sections.awaitingRelease.length}
                   defaultOpen={true}
                 >
@@ -670,6 +757,7 @@ export default function DashboardPage() {
                     <DashboardCardGrid
                       items={awaitingReleaseItems}
                       canEdit={canEdit}
+                      highlightedId={highlightedItemId}
                     />
                   </div>
                 </WatchSubSection>
@@ -703,6 +791,7 @@ export default function DashboardPage() {
               {sections.haventStartedReady.length > 0 && (
                 <WatchSubSection
                   title="Ready to Watch"
+                  forceOpen={containsHighlight(sections.haventStartedReady)}
                   count={sections.haventStartedReady.length}
                   defaultOpen={true}
                 >
@@ -710,6 +799,7 @@ export default function DashboardPage() {
                     <DashboardCardGrid
                       items={sections.haventStartedReady}
                       canEdit={canEdit}
+                      highlightedId={highlightedItemId}
                     />
                   </div>
                 </WatchSubSection>
@@ -717,6 +807,7 @@ export default function DashboardPage() {
               {sections.haventStartedComingSoon.length > 0 && (
                 <WatchSubSection
                   title="Coming Soon"
+                  forceOpen={containsHighlight(comingSoonItems)}
                   count={sections.haventStartedComingSoon.length}
                   defaultOpen={true}
                 >
@@ -724,6 +815,7 @@ export default function DashboardPage() {
                     <DashboardCardGrid
                       items={comingSoonItems}
                       canEdit={canEdit}
+                      highlightedId={highlightedItemId}
                     />
                   </div>
                 </WatchSubSection>
@@ -738,7 +830,11 @@ export default function DashboardPage() {
               Nothing finished yet.
             </p>
           ) : (
-            <DashboardCardGrid items={sections.finished} canEdit={canEdit} />
+            <DashboardCardGrid
+              items={sections.finished}
+              canEdit={canEdit}
+              highlightedId={highlightedItemId}
+            />
           )}
         </TabsContent>
       </>
@@ -1436,10 +1532,10 @@ export default function DashboardPage() {
         <AddMediaModal
           open={isAddModalOpen && canEdit}
           onOpenChange={setIsAddModalOpen}
-          selectedListId={selectedListId}
-          lists={lists ?? []}
-          onListSelect={(listId) => setSelectedListId(listId)}
-          currentUserId={user?.id}
+          listId={selectedListId}
+          listName={selectedList?.name}
+          existingItems={existingItems}
+          onReveal={handleRevealMedia}
         />
 
         <Dialog open={isCreateListOpen} onOpenChange={setIsCreateListOpen}>

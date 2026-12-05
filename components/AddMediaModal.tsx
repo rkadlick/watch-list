@@ -13,44 +13,57 @@ import {
 } from "@/components/ui/Dialog";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/Select";
 import { Id } from "@/convex/_generated/dataModel";
 import { useMutationWithError } from "@/lib/hooks/useMutationWithError";
 import { getMediaBlurPlaceholder } from "@/lib/image-utils";
 import { cn } from "@/lib/utils";
-import { Film, Loader2, Tv } from "lucide-react";
+import { ArrowRight, Check, Film, Loader2, Plus, Search, Tv } from "lucide-react";
+import { toast } from "sonner";
 import { SearchResultSkeleton } from "./media-card/SearchResultSkeleton";
+import {
+  StatusValue,
+  statusColors,
+  statusLabels,
+} from "./media-card/types";
+
+function isAlreadyInList(error: Error) {
+  return error.message.includes("already exists in this list");
+}
 
 interface AddMediaModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  selectedListId: Id<"lists"> | null;
-  lists?: Array<{ _id: Id<"lists">; name: string; ownerId: string }>;
-  onListSelect?: (listId: Id<"lists">) => void;
-  currentUserId?: string;
+  listId: Id<"lists"> | null;
+  listName?: string;
+  /** Titles already in the list, keyed by existingItemKey(type, tmdbId). */
+  existingItems?: Map<string, ExistingListItem>;
+  /** Called to show a title in the list: after adding it, or to view one already there. */
+  onReveal?: (mediaId: Id<"media">, type: "movie" | "tv") => void;
+}
+
+export type ExistingListItem = {
+  mediaId: Id<"media">;
+  status: StatusValue;
+};
+
+/** TMDB ids are only unique per type, so key by both. */
+export function existingItemKey(type: string, tmdbId: number) {
+  return `${type}:${tmdbId}`;
 }
 
 export function AddMediaModal({
   open,
   onOpenChange,
-  selectedListId,
-  lists = [],
-  onListSelect,
-  currentUserId,
+  listId,
+  listName,
+  existingItems,
+  onReveal,
 }: AddMediaModalProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [selectedMedia, setSelectedMedia] = useState<any | null>(null);
-  const [targetListId, setTargetListId] = useState<Id<"lists"> | null>(
-    selectedListId
-  );
+  const [addingId, setAddingId] = useState<number | null>(null);
   const [visibleCount, setVisibleCount] = useState(12);
 
   // Ref to store the debounce timeout
@@ -58,15 +71,11 @@ export function AddMediaModal({
 
   const searchTMDB = useAction(api.tmdb.searchTMDB);
   const getOrCreateMedia = useAction(api.media.getOrCreateMedia);
-  const { mutate: addListItem, isPending: isAddingToList } =
-    useMutationWithError(api.listItems.addListItem, {
+  const { mutate: addListItem } = useMutationWithError(api.listItems.addListItem, {
       successMessage: "Added to list",
+      // Handled below: jump to the existing item instead of erroring
+      onError: (error) => isAlreadyInList(error),
     });
-
-  // Keep modal list selection in sync with dashboard selection
-  useEffect(() => {
-    setTargetListId(selectedListId);
-  }, [selectedListId]);
 
   // Cleanup debounce timer on unmount
   useEffect(() => {
@@ -134,27 +143,48 @@ export function AddMediaModal({
     }, 500);
   }, [searchTMDB]);
 
-  const handleAddToList = async (listId: Id<"lists">) => {
-    if (!selectedMedia || !listId) return;
+  const handleAdd = async (item: any) => {
+    if (!listId || addingId !== null) return;
+    setAddingId(item.id);
 
-    // 1. Get or create media (action)
-    const mediaId = await getOrCreateMedia({
-      tmdbId: selectedMedia.id,
-      type: selectedMedia.media_type === "movie" ? "movie" : "tv",
-    });
+    const type = item.media_type === "movie" ? "movie" : "tv";
+    let mediaId: Id<"media">;
+    try {
+      mediaId = await getOrCreateMedia({
+        tmdbId: item.id,
+        type,
+      });
+    } catch {
+      toast.error("Couldn't load this title. Try again.");
+      setAddingId(null);
+      return;
+    }
 
-    // 2. Add to list (mutation — wrapped)
-    await addListItem({
-      listId,
-      mediaId,
-    });
+    try {
+      await addListItem({ listId, mediaId });
+    } catch (err) {
+      if (!(err instanceof Error && isAlreadyInList(err))) {
+        // useMutationWithError already shows a toast
+        setAddingId(null);
+        return;
+      }
+      toast.info("Already in this list");
+    }
 
-    // 3. Reset UI on success
+    setAddingId(null);
     onOpenChange(false);
     setSearchQuery("");
     setSearchResults([]);
     setSelectedMedia(null);
-    setTargetListId(listId);
+    onReveal?.(mediaId, type);
+  };
+
+  const handleView = (item: any, existing: ExistingListItem) => {
+    onOpenChange(false);
+    setSearchQuery("");
+    setSearchResults([]);
+    setSelectedMedia(null);
+    onReveal?.(existing.mediaId, item.media_type === "movie" ? "movie" : "tv");
   };
 
   const getMediaTitle = (item: any) => {
@@ -187,224 +217,211 @@ export function AddMediaModal({
     return Number.isNaN(year) ? null : year;
   };
 
-  // Filter lists to only show creator-owned lists
-  const creatorLists = currentUserId
-    ? lists.filter(list => list.ownerId === currentUserId)
-    : lists;
-  const listIsSelectable = creatorLists && creatorLists.length > 0;
   const paginatedResults = searchResults.slice(0, visibleCount);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-[calc(100vw-2rem)] max-w-lg sm:max-w-xl max-h-[90vh] overflow-hidden p-4 sm:p-6 gap-3">
-        <DialogHeader className="min-w-0">
-          <DialogTitle>Add Media</DialogTitle>
-          <DialogDescription>
-            Search for a movie or TV show, select a title, and add it to your
-            list.
+      <DialogContent className="flex flex-col w-[calc(100vw-1rem)] max-w-lg sm:max-w-xl h-[85dvh] sm:h-[min(80vh,720px)] overflow-hidden p-3 sm:p-5 gap-3">
+        <DialogHeader className="min-w-0 pr-8 text-left gap-0.5">
+          <span className="text-xs text-muted-foreground">Adding to</span>
+          <DialogTitle className="truncate">{listName ?? "List"}</DialogTitle>
+          <DialogDescription className="sr-only">
+            Search for a movie or TV show to add to this list.
           </DialogDescription>
         </DialogHeader>
-        <div className="flex flex-col gap-3 min-h-0 min-w-0 w-full max-h-[min(70vh,680px)]">
-          <div className="flex gap-2 min-w-0 w-full">
-            <Input
-              className="min-w-0 flex-1"
-              placeholder="Search for a movie or TV show..."
-              value={searchQuery}
-              onChange={(e) => handleSearchInputChange(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  if (debounceTimerRef.current) {
-                    clearTimeout(debounceTimerRef.current);
-                  }
-                  handleSearch();
+
+        <div className="relative shrink-0 min-w-0">
+          <Search
+            className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground pointer-events-none"
+            aria-hidden
+          />
+          <Input
+            autoFocus
+            enterKeyHint="search"
+            className="pl-9 pr-9 border shadow-none focus-visible:ring-0 focus-visible:border-primary/60"
+            placeholder="Search movies & TV"
+            aria-label="Search movies and TV shows"
+            value={searchQuery}
+            onChange={(e) => handleSearchInputChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                if (debounceTimerRef.current) {
+                  clearTimeout(debounceTimerRef.current);
                 }
-              }}
+                handleSearch();
+              }
+            }}
+          />
+          {isSearching && (
+            <Loader2
+              className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 animate-spin text-muted-foreground"
+              aria-label="Searching"
             />
-            <Button
-              onClick={handleSearch}
-              disabled={isSearching}
-              className="shrink-0"
-            >
-              {isSearching ? (
-                <>
-                  <Loader2 className="h-4 w-4 sm:mr-2 animate-spin" />
-                  <span className="hidden sm:inline">Searching...</span>
-                </>
-              ) : (
-                "Search"
-              )}
-            </Button>
-          </div>
+          )}
+        </div>
 
-          <div className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden">
-            <div className="space-y-3 pb-1 w-full min-w-0">
-              {isSearching ? (
-                <>
-                  <div className="flex items-center justify-between gap-2 min-w-0">
-                    <h3 className="text-sm font-semibold shrink-0">Search Results</h3>
-                    <div className="text-xs text-muted-foreground truncate">
-                      Searching...
-                    </div>
-                  </div>
-                  <div className="space-y-2 w-full min-w-0">
-                    {Array.from({ length: 6 }).map((_, i) => (
-                      <SearchResultSkeleton key={i} />
-                    ))}
-                  </div>
-                </>
-              ) : searchResults.length > 0 ? (
-                <>
-                  <div className="flex items-center justify-between gap-2 min-w-0">
-                    <h3 className="text-sm font-semibold shrink-0">Search Results</h3>
-                    <div className="text-xs text-muted-foreground truncate">
-                      Showing {Math.min(visibleCount, searchResults.length)} of{" "}
-                      {searchResults.length}
-                    </div>
-                  </div>
-                  <div className="space-y-2 w-full min-w-0">
-                    {paginatedResults
-                      .filter(
-                        (item) =>
-                          item.media_type === "movie" ||
-                          item.media_type === "tv"
-                      )
-                      .map((item) => {
-                        const seasonCount = getSeasonCount(item);
-                        const isSelected = selectedMedia?.id === item.id;
-                        const isMovie = item.media_type === "movie";
-                        const imageUrl = getMediaImage(item);
-                        const year = getMediaYear(item);
+        <div className="flex-1 min-h-0 min-w-0 -mx-1 px-1 overflow-y-auto overflow-x-hidden">
+          {isSearching && searchResults.length === 0 ? (
+            <div className="space-y-2 w-full min-w-0">
+              {Array.from({ length: 6 }).map((_, i) => (
+                <SearchResultSkeleton key={i} />
+              ))}
+            </div>
+          ) : searchResults.length > 0 ? (
+            <div className="space-y-2 pb-1 w-full min-w-0">
+              {paginatedResults
+                .filter(
+                  (item) =>
+                    item.media_type === "movie" || item.media_type === "tv"
+                )
+                .map((item) => {
+                  const seasonCount = getSeasonCount(item);
+                  const isSelected = selectedMedia?.id === item.id;
+                  const isAdding = addingId === item.id;
+                  const isMovie = item.media_type === "movie";
+                  const imageUrl = getMediaImage(item);
+                  const year = getMediaYear(item);
+                  const existing = existingItems?.get(
+                    existingItemKey(item.media_type, item.id)
+                  );
 
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            className={cn(
-                              "surface-card relative w-full max-w-full min-w-0 box-border text-left transition-colors",
-                              "flex items-center gap-2.5 px-2 py-1.5",
-                              isSelected
-                                ? "ring-2 ring-inset ring-primary bg-primary/5"
-                                : "hover:bg-muted/40"
+                  return (
+                    <div
+                      key={item.id}
+                      role="button"
+                      tabIndex={0}
+                      aria-pressed={isSelected}
+                      className={cn(
+                        "surface-card w-full min-w-0 text-left transition-colors cursor-pointer outline-none",
+                        "flex items-center gap-2.5 px-2 py-1.5",
+                        "focus-visible:bg-muted/40",
+                        isSelected ? "bg-primary/5" : "hover:bg-muted/40"
+                      )}
+                      onClick={() => setSelectedMedia(item)}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setSelectedMedia(item);
+                        }
+                      }}
+                    >
+                      <div className="relative flex-shrink-0 w-11 aspect-[2/3] rounded-md bg-muted overflow-hidden">
+                        {imageUrl ? (
+                          <Image
+                            src={imageUrl}
+                            alt={getMediaTitle(item)}
+                            fill
+                            className="object-contain"
+                            sizes="44px"
+                            placeholder="blur"
+                            blurDataURL={getMediaBlurPlaceholder(
+                              isMovie ? "movie" : "tv"
                             )}
-                            onClick={() => setSelectedMedia(item)}
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-muted-foreground">
+                            {isMovie ? (
+                              <Film className="h-4 w-4" />
+                            ) : (
+                              <Tv className="h-4 w-4" />
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex-1 min-w-0">
+                        <div className="font-semibold text-sm leading-tight truncate">
+                          {getMediaTitle(item)}
+                        </div>
+                        <div className="text-xs text-muted-foreground mt-0.5 flex items-center gap-1 flex-wrap">
+                          {isMovie ? (
+                            <Film className="h-3 w-3" aria-hidden />
+                          ) : (
+                            <Tv className="h-3 w-3" aria-hidden />
+                          )}
+                          <span>{isMovie ? "Movie" : "TV"}</span>
+                          {year && (
+                            <>
+                              <span>·</span>
+                              <span>{year}</span>
+                            </>
+                          )}
+                          {!isMovie && seasonCount && (
+                            <>
+                              <span>·</span>
+                              <span>
+                                {seasonCount}{" "}
+                                {seasonCount === 1 ? "season" : "seasons"}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        {existing && (
+                          <span
+                            className={cn(
+                              "inline-flex items-center gap-1 mt-1 rounded-full px-1.5 py-px text-[10px] font-medium leading-4",
+                              statusColors[existing.status]
+                            )}
                           >
-                            <div
-                              className="absolute top-1.5 right-1.5 text-muted-foreground pointer-events-none"
-                              aria-hidden
-                            >
-                              {isMovie ? (
-                                <Film className="h-3 w-3" />
-                              ) : (
-                                <Tv className="h-3 w-3" />
-                              )}
-                            </div>
+                            <Check className="h-2.5 w-2.5" aria-hidden />
+                            In list · {statusLabels[existing.status]}
+                          </span>
+                        )}
+                      </div>
 
-                            <div className="relative flex-shrink-0 w-11 aspect-[2/3] rounded-md bg-muted overflow-hidden">
-                              {imageUrl ? (
-                                <Image
-                                  src={imageUrl}
-                                  alt={getMediaTitle(item)}
-                                  fill
-                                  className="object-contain"
-                                  sizes="44px"
-                                  placeholder="blur"
-                                  blurDataURL={getMediaBlurPlaceholder(
-                                    isMovie ? "movie" : "tv"
-                                  )}
-                                />
-                              ) : (
-                                <div className="w-full h-full flex items-center justify-center text-muted-foreground text-sm">
-                                  {isMovie ? "🎬" : "📺"}
-                                </div>
-                              )}
-                            </div>
-
-                            <div className="flex-1 min-w-0 pr-4">
-                              <div className="font-semibold text-sm leading-tight truncate">
-                                {getMediaTitle(item)}
-                              </div>
-                              <div className="text-xs text-muted-foreground mt-0.5 flex items-center gap-1 flex-wrap">
-                                {year && <span>{year}</span>}
-                                {!isMovie && seasonCount && (
-                                  <>
-                                    <span>·</span>
-                                    <span>
-                                      {seasonCount}{" "}
-                                      {seasonCount === 1 ? "season" : "seasons"}
-                                    </span>
-                                  </>
-                                )}
-                                <span>·</span>
-                                <span>{isMovie ? "Movie" : "TV"}</span>
-                              </div>
-                            </div>
-                          </button>
-                        );
-                      })}
-                  </div>
-                  {visibleCount < searchResults.length && (
-                    <div className="flex justify-center pt-1">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setVisibleCount((c) => c + 12)}
-                      >
-                        Load 12 more
-                      </Button>
+                      {isSelected &&
+                        (existing ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="shrink-0"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleView(item, existing);
+                            }}
+                          >
+                            View
+                            <ArrowRight className="h-4 w-4" />
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            className="shrink-0"
+                            disabled={addingId !== null}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleAdd(item);
+                            }}
+                          >
+                            {isAdding ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <Plus className="h-4 w-4" />
+                            )}
+                            Add
+                          </Button>
+                        ))}
                     </div>
-                  )}
-                </>
-              ) : (
-                <div className="rounded-lg border border-dashed border-muted text-muted-foreground px-4 py-6 text-sm text-center">
-                  Search for a title to see results.
+                  );
+                })}
+              {visibleCount < searchResults.length && (
+                <div className="flex justify-center pt-1">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setVisibleCount((c) => c + 12)}
+                  >
+                    Show more
+                  </Button>
                 </div>
               )}
             </div>
-          </div>
-
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-end border-t pt-4 shrink-0 min-w-0 w-full">
-            <div className="flex-1 min-w-0 w-full">
-              <div className="text-xs uppercase tracking-wide text-muted-foreground mb-2">
-                Add to list
-              </div>
-              {listIsSelectable ? (
-                <Select
-                  value={targetListId ?? undefined}
-                  onValueChange={(value) => {
-                    const next = value as Id<"lists">;
-                    setTargetListId(next);
-                    onListSelect?.(next);
-                  }}
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue placeholder="Choose a list" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {creatorLists.map((list) => (
-                      <SelectItem key={list._id} value={list._id}>
-                        {list.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              ) : (
-                <div className="text-sm text-muted-foreground">
-                  Create a list first to add media.
-                </div>
-              )}
+          ) : (
+            <div className="h-full flex items-center justify-center text-sm text-muted-foreground">
+              {searchQuery.trim() ? "No results" : "Start typing to search"}
             </div>
-            <Button
-              className="w-full sm:w-auto shrink-0"
-              onClick={() => {
-                if (selectedMedia && targetListId) {
-                  handleAddToList(targetListId);
-                }
-              }}
-              disabled={!selectedMedia || !targetListId || isAddingToList}
-            >
-              {isAddingToList ? "Adding..." : "Add to List"}
-            </Button>
-          </div>
+          )}
         </div>
       </DialogContent>
     </Dialog>

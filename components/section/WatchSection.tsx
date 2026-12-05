@@ -81,6 +81,8 @@ interface WatchSubSectionProps {
   title: string;
   count: number;
   defaultOpen?: boolean;
+  /** Opens the section (e.g. to reveal an item inside it). */
+  forceOpen?: boolean;
   children: React.ReactNode;
   className?: string;
 }
@@ -89,10 +91,18 @@ export function WatchSubSection({
   title,
   count,
   defaultOpen = true,
+  forceOpen = false,
   children,
   className,
 }: WatchSubSectionProps) {
   const [isOpen, setIsOpen] = useState(defaultOpen);
+
+  // Open when forceOpen turns on; stays open after it turns off
+  const [prevForceOpen, setPrevForceOpen] = useState(forceOpen);
+  if (forceOpen !== prevForceOpen) {
+    setPrevForceOpen(forceOpen);
+    if (forceOpen) setIsOpen(true);
+  }
 
   return (
     <div className={cn("space-y-2", className)}>

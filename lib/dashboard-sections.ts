@@ -355,3 +355,25 @@ export function getLastActivityAt(item: ActivityFields): number {
   );
   return Math.max(userActivity, siteActivity);
 }
+
+/** The tab an item is shown under, or null if it isn't in any section. */
+export function findDashboardTab<T extends { _id: string }>(
+  sections: DashboardSections<T>,
+  itemId: string
+): DashboardTab | null {
+  const is = (item: T) => item._id === itemId;
+  if (
+    sections.watchingNow.some((e) => is(e.item)) ||
+    sections.awaitingRelease.some((e) => is(e.item))
+  ) {
+    return "current";
+  }
+  if (
+    sections.haventStartedReady.some(is) ||
+    sections.haventStartedComingSoon.some((e) => is(e.item))
+  ) {
+    return "havent_started";
+  }
+  if (sections.finished.some(is)) return "finished";
+  return null;
+}
