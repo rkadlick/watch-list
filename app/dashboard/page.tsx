@@ -46,7 +46,20 @@ import {
   RefreshCw,
   Film,
   Tv,
+  Plus,
+  MoreHorizontal,
+  Users,
 } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/DropdownMenu";
 import { useMutationWithError } from "@/lib/hooks/useMutationWithError";
 import {
   AlertDialog,
@@ -66,6 +79,7 @@ import {
   classifyDashboardItems,
   getDefaultDashboardTab,
   getHaventStartedCount,
+  getLastActivityAt,
   type DashboardTab,
 } from "@/lib/dashboard-sections";
 import {
@@ -76,10 +90,25 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/Tabs";
 import { cn } from "@/lib/utils";
 import { useTvTrackingMode } from "@/lib/hooks/useTvTrackingMode";
+import { useStableOrder } from "@/lib/hooks/useStableOrder";
+import {
+  THEME_OPTIONS,
+  useThemePreference,
+  type ThemeOption,
+} from "@/lib/hooks/useThemePreference";
 import type { TvTrackingMode } from "@/lib/episode-tracking";
 
 type TypeFilter = "movie" | "tv";
-type SortOption = "added" | "release" | "rating" | "alpha" | "priority";
+type SortOption = "updated" | "added" | "release" | "rating" | "alpha" | "priority";
+
+const SORT_OPTIONS: { value: SortOption; label: string }[] = [
+  { value: "updated", label: "Recently updated" },
+  { value: "added", label: "Date added" },
+  { value: "release", label: "Release year" },
+  { value: "rating", label: "Rating" },
+  { value: "alpha", label: "A–Z" },
+  { value: "priority", label: "Priority" },
+];
 
 const TV_MODE_OPTIONS: { value: TvTrackingMode; label: string; title: string }[] = [
   { value: "season", label: "Seasons", title: "Check off a whole season at a time" },
@@ -173,6 +202,7 @@ export default function DashboardPage() {
   const [sortByPerList, setSortByPerList] = useState<Record<string, SortOption>>({});
   const [typeFilter, setTypeFilter] = useState<TypeFilter>("movie");
   const { mode: tvMode, setMode: setTvMode } = useTvTrackingMode();
+  const { theme, setTheme } = useThemePreference();
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
 
@@ -387,8 +417,12 @@ export default function DashboardPage() {
 
   const selectedList = lists?.find((list) => list._id === selectedListId);
   const currentSort = selectedListId
-    ? (sortByPerList[selectedListId.toString()] ?? "added")
-    : "added";
+    ? (sortByPerList[selectedListId.toString()] ?? "updated")
+    : "updated";
+  const setSort = (value: SortOption) => {
+    if (!selectedListId) return;
+    setSortByPerList((prev) => ({ ...prev, [selectedListId.toString()]: value }));
+  };
 
   const today = todayLocalISO();
 
@@ -400,6 +434,7 @@ export default function DashboardPage() {
 
     const priorityOrder = { high: 3, medium: 2, low: 1 };
     const sorters: Record<SortOption, (a: any, b: any) => number> = {
+      updated: (a, b) => getLastActivityAt(b) - getLastActivityAt(a),
       added: (a, b) => (b._creationTime || 0) - (a._creationTime || 0),
       release: (a, b) => {
         const aDate = a.media?.releaseDate ? new Date(a.media.releaseDate).getTime() : 0;
@@ -418,11 +453,18 @@ export default function DashboardPage() {
     return items.sort(sorters[currentSort]);
   }, [listItems, currentSort, typeFilter]);
 
+  // Hold the on-screen order while the user edits items in this view; it
+  // re-sorts when they switch list, sort, type or tab (or reload).
+  const stableItems = useStableOrder(
+    sortedItems,
+    `${selectedListId ?? ""}|${currentSort}|${typeFilter}|${activeTab}`
+  );
+
   // Section grouping
   const sections = useMemo(() => {
-    if (!sortedItems) return undefined;
-    return classifyDashboardItems(sortedItems, today);
-  }, [sortedItems, today]);
+    if (!stableItems) return undefined;
+    return classifyDashboardItems(stableItems, today);
+  }, [stableItems, today]);
 
   // Reset to sensible default tab when switching lists
   useEffect(() => {
@@ -434,6 +476,15 @@ export default function DashboardPage() {
   }, [sections, selectedListId, tabInitializedForList, typeFilter]);
 
   const showCurrentTab = typeFilter !== "movie";
+
+  const tabCounts = useMemo(() => {
+    if (!sections) return undefined;
+    return {
+      current: sections.watchingNow.length + sections.awaitingRelease.length,
+      havent_started: getHaventStartedCount(sections),
+      finished: sections.finished.length,
+    };
+  }, [sections]);
 
   // Movies have no "current" bucket — keep tab selection valid
   useEffect(() => {
@@ -578,54 +629,10 @@ export default function DashboardPage() {
     const comingSoonItems = sections.haventStartedComingSoon.map((e) => e.item);
     const haventStartedCount = getHaventStartedCount(sections);
 
-    const tabCounts = {
-      current: currentCount,
-      havent_started: haventStartedCount,
-      finished: sections.finished.length,
-    };
-
     return (
-      <Tabs
-        value={activeTab}
-        onValueChange={(v) => setActiveTab(v as DashboardTab)}
-        className="w-full"
-      >
-        <TabsList
-          className={cn(
-            "w-full sm:w-auto grid sm:inline-flex h-auto sm:h-9 p-1 gap-1",
-            showCurrentTab ? "grid-cols-3" : "grid-cols-2"
-          )}
-        >
-          {showCurrentTab && (
-            <TabsTrigger value="current" className="text-xs sm:text-sm px-2 sm:px-3">
-              Current
-              {tabCounts.current > 0 && (
-                <span className="ml-1.5 text-[10px] tabular-nums text-muted-foreground">
-                  {tabCounts.current}
-                </span>
-              )}
-            </TabsTrigger>
-          )}
-          <TabsTrigger value="havent_started" className="text-xs sm:text-sm px-2 sm:px-3">
-            Haven&apos;t Started
-            {tabCounts.havent_started > 0 && (
-              <span className="ml-1.5 text-[10px] tabular-nums text-muted-foreground">
-                {tabCounts.havent_started}
-              </span>
-            )}
-          </TabsTrigger>
-          <TabsTrigger value="finished" className="text-xs sm:text-sm px-2 sm:px-3">
-            Finished
-            {tabCounts.finished > 0 && (
-              <span className="ml-1.5 text-[10px] tabular-nums text-muted-foreground">
-                {tabCounts.finished}
-              </span>
-            )}
-          </TabsTrigger>
-        </TabsList>
-
+      <>
         {showCurrentTab && (
-        <TabsContent value="current" className="mt-4 space-y-6">
+        <TabsContent value="current" className="mt-0 space-y-6">
           {unacknowledgedUpdates.length > 0 && (
             <UpdatesBanner
               updates={unacknowledgedUpdates}
@@ -672,7 +679,7 @@ export default function DashboardPage() {
         </TabsContent>
         )}
 
-        <TabsContent value="havent_started" className="mt-4 space-y-6">
+        <TabsContent value="havent_started" className="mt-0 space-y-6">
           {unacknowledgedUpdates.some(
             (u) =>
               u.change.type === "movie_released" ||
@@ -725,7 +732,7 @@ export default function DashboardPage() {
           )}
         </TabsContent>
 
-        <TabsContent value="finished" className="mt-4">
+        <TabsContent value="finished" className="mt-0">
           {sections.finished.length === 0 ? (
             <p className="text-sm text-muted-foreground py-8 text-center">
               Nothing finished yet.
@@ -734,7 +741,7 @@ export default function DashboardPage() {
             <DashboardCardGrid items={sections.finished} canEdit={canEdit} />
           )}
         </TabsContent>
-      </Tabs>
+      </>
     );
   };
 
@@ -1031,107 +1038,167 @@ export default function DashboardPage() {
         />
       )}
 
-      {/* Main Content Area - fixed header, scrollable media list */}
-      <div className="flex-1 flex flex-col h-full min-h-0 overflow-hidden min-w-0 bg-background/50">
-        {/* HEADER - fixed at top */}
+      {/* Main Content Area - fixed header, scrollable media list. The Tabs
+          root spans both so the tab list can sit in the fixed header. */}
+      <Tabs
+        value={activeTab}
+        onValueChange={(v) => setActiveTab(v as DashboardTab)}
+        className="flex-1 flex flex-col h-full min-h-0 overflow-hidden min-w-0 bg-background/50"
+      >
+        {/* HEADER - fixed at top. Mobile: title row + tabs row, with the
+            occasional actions in an overflow menu. Desktop: full toolbar. */}
         <div className="shrink-0 z-20 bg-background/95 backdrop-blur-sm">
-          {/* Unified Header */}
           <div className="bg-card/80 dark:bg-card/60">
-            <div className="flex items-center justify-between gap-3 px-4 py-3">
-              <div className="flex items-center gap-3">
+            <div className="flex items-center justify-between gap-2 md:gap-3 px-2 py-2 md:px-4 md:py-3">
+              <div className="flex items-center gap-1 md:gap-3 min-w-0">
                 <Button
                   variant="ghost"
                   size="icon"
-                  className="md:hidden"
+                  className="md:hidden shrink-0"
                   onClick={() => setIsSidebarOpen(true)}
+                  aria-label="Open lists"
                 >
                   <Menu className="h-5 w-5" />
                 </Button>
-                <div>
-                  <div className="text-lg font-semibold">
-                    {selectedList?.name ?? "Select a list"}
-                  </div>
+                <div className="text-lg font-semibold truncate">
+                  {selectedList?.name ?? "Select a list"}
                 </div>
               </div>
-              <div className="flex items-center gap-1.5 md:gap-2">
-                {/* Edit button - all sizes, with outline, text on desktop */}
-                {canEdit && selectedList && (
-                  <>
+
+              {/* Mobile actions */}
+              <div className="flex md:hidden items-center gap-1.5 shrink-0">
+                {selectedList && (
+                  <div
+                    className="flex items-center rounded-md border border-border bg-muted/30 p-0.5 gap-0.5"
+                    role="group"
+                    aria-label="Media type"
+                  >
+                    {TYPE_FILTER_OPTIONS.map(({ value, label, icon: Icon }) => (
+                      <button
+                        key={value}
+                        type="button"
+                        onClick={() => setTypeFilter(value)}
+                        className={cn(
+                          "inline-flex h-8 w-11 items-center justify-center rounded transition-colors",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
+                          typeFilter === value
+                            ? "bg-background text-foreground shadow-sm"
+                            : "cursor-pointer text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+                        )}
+                        title={label}
+                        aria-label={label}
+                        aria-pressed={typeFilter === value}
+                      >
+                        <Icon className="h-4 w-4" />
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {canEdit && (
+                  <Button
+                    onClick={() => setIsAddModalOpen(true)}
+                    size="icon"
+                    className="h-9 w-9"
+                    title="Add media"
+                    aria-label="Add media"
+                  >
+                    <Plus className="h-[18px] w-[18px]" />
+                  </Button>
+                )}
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
                     <Button
                       variant="outline"
                       size="icon"
-                      className="md:hidden h-9 w-9"
-                      onClick={() => setIsEditListDialogOpen(true)}
-                      title="Edit list"
+                      className="h-9 w-9"
+                      aria-label="More actions"
                     >
-                      <Edit2 className="h-4 w-4" />
+                      <MoreHorizontal className="h-4 w-4" />
                     </Button>
-                    <Button
-                      variant="outline"
-                      className="hidden md:flex"
-                      onClick={() => setIsEditListDialogOpen(true)}
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-56">
+                    {selectedList && (
+                      <>
+                        {canEdit && (
+                          <>
+                            <DropdownMenuItem onSelect={() => setIsEditListDialogOpen(true)}>
+                              <Edit2 />
+                              Edit list
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onSelect={() => setIsShareListOpen(true)}>
+                              <Users />
+                              Manage members
+                            </DropdownMenuItem>
+                          </>
+                        )}
+                        <DropdownMenuItem
+                          onSelect={handleRefreshMedia}
+                          disabled={!canRefreshMedia}
+                        >
+                          <RefreshCw className={cn(isRefreshingMedia && "animate-spin")} />
+                          <span className="flex-1">
+                            {refreshCooldownRemainingMs > 0
+                              ? `Refresh (${Math.ceil(refreshCooldownRemainingMs / 1000)}s)`
+                              : "Refresh from TMDB"}
+                          </span>
+                          {lastUpdatedLabel && (
+                            <span className="text-[11px] text-muted-foreground tabular-nums">
+                              {lastUpdatedLabel}
+                            </span>
+                          )}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onSelect={handleExportCSV}>
+                          <Download />
+                          Export
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                      </>
+                    )}
+                    {selectedList && typeFilter === "tv" && (
+                      <>
+                        <DropdownMenuLabel>TV check-off</DropdownMenuLabel>
+                        <DropdownMenuRadioGroup
+                          value={tvMode}
+                          onValueChange={(v) => setTvMode(v as TvTrackingMode)}
+                        >
+                          {TV_MODE_OPTIONS.map(({ value, label }) => (
+                            <DropdownMenuRadioItem key={value} value={value}>
+                              {label}
+                            </DropdownMenuRadioItem>
+                          ))}
+                        </DropdownMenuRadioGroup>
+                        <DropdownMenuSeparator />
+                      </>
+                    )}
+                    <DropdownMenuLabel>Theme</DropdownMenuLabel>
+                    <DropdownMenuRadioGroup
+                      value={theme}
+                      onValueChange={(v) => setTheme(v as ThemeOption)}
                     >
-                      <Edit2 className="h-4 w-4 mr-2" />
-                      Edit
-                    </Button>
-                  </>
-                )}
+                      {THEME_OPTIONS.map(({ value, label }) => (
+                        <DropdownMenuRadioItem key={value} value={value}>
+                          {label}
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
 
-                {/* Manage Members - all sizes, text on desktop */}
+              {/* Desktop actions */}
+              <div className="hidden md:flex items-center gap-2">
                 {canEdit && selectedList && (
-                  <>
-                    <Button
-                      variant="outline"
-                      size="icon"
-                      className="md:hidden h-9 w-9"
-                      onClick={() => setIsShareListOpen(true)}
-                      title="Manage members"
-                    >
-                      <svg
-                        xmlns="http://www.w3.org/2000/svg"
-                        width="18"
-                        height="18"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-                        <circle cx="9" cy="7" r="4" />
-                        <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
-                        <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-                      </svg>
-                    </Button>
-                    <Button
-                      variant="outline"
-                      className="hidden md:flex"
-                      onClick={() => setIsShareListOpen(true)}
-                    >
-                      <svg
-                        xmlns="http://www.w3.org/2000/svg"
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        className="mr-2"
-                      >
-                        <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-                        <circle cx="9" cy="7" r="4" />
-                        <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
-                        <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-                      </svg>
-                      Manage Members
-                    </Button>
-                  </>
+                  <Button variant="outline" onClick={() => setIsEditListDialogOpen(true)}>
+                    <Edit2 className="h-4 w-4 mr-2" />
+                    Edit
+                  </Button>
                 )}
-
-                {/* Refresh TMDB data - available to all list members */}
+                {canEdit && selectedList && (
+                  <Button variant="outline" onClick={() => setIsShareListOpen(true)}>
+                    <Users className="h-4 w-4 mr-2" />
+                    Manage Members
+                  </Button>
+                )}
                 {selectedList && (
                   <>
                     {lastUpdatedLabel && (
@@ -1143,143 +1210,76 @@ export default function DashboardPage() {
                       variant="outline"
                       onClick={handleRefreshMedia}
                       disabled={!canRefreshMedia}
-                      size="icon"
-                      className="md:hidden h-9 w-9"
                       title={refreshButtonTitle}
                     >
                       <RefreshCw
-                        className={cn(
-                          "h-4 w-4",
-                          isRefreshingMedia && "animate-spin"
-                        )}
-                      />
-                    </Button>
-                    <Button
-                      variant="outline"
-                      onClick={handleRefreshMedia}
-                      disabled={!canRefreshMedia}
-                      className="hidden md:flex"
-                      title={refreshButtonTitle}
-                    >
-                      <RefreshCw
-                        className={cn(
-                          "mr-2 h-4 w-4",
-                          isRefreshingMedia && "animate-spin"
-                        )}
+                        className={cn("mr-2 h-4 w-4", isRefreshingMedia && "animate-spin")}
                       />
                       {refreshCooldownRemainingMs > 0
                         ? `Refresh (${Math.ceil(refreshCooldownRemainingMs / 1000)}s)`
                         : "Refresh"}
                     </Button>
-                  </>
-                )}
-
-                {/* Export - Icon only on mobile, text on desktop */}
-                {selectedList && (
-                  <>
-                    <Button
-                      variant="outline"
-                      onClick={handleExportCSV}
-                      size="icon"
-                      className="md:hidden h-9 w-9"
-                      title="Export list"
-                    >
-                      <Download className="h-4 w-4" />
-                    </Button>
-                    <Button
-                      variant="outline"
-                      onClick={handleExportCSV}
-                      className="hidden md:flex"
-                    >
+                    <Button variant="outline" onClick={handleExportCSV}>
                       <Download className="mr-2 h-4 w-4" />
                       Export
                     </Button>
                   </>
                 )}
-
-                {/* Add Media - Icon only on mobile, text on desktop */}
                 {canEdit && (
-                  <>
-                    <Button
-                      onClick={() => setIsAddModalOpen(true)}
-                      size="icon"
-                      className="md:hidden h-9 w-9"
-                      title="Add media"
-                    >
-                      <svg
-                        xmlns="http://www.w3.org/2000/svg"
-                        width="18"
-                        height="18"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <line x1="12" x2="12" y1="5" y2="19" />
-                        <line x1="5" x2="19" y1="12" y2="12" />
-                      </svg>
-                    </Button>
-                    <Button
-                      onClick={() => setIsAddModalOpen(true)}
-                      className="hidden md:flex"
-                    >
-                      <svg
-                        xmlns="http://www.w3.org/2000/svg"
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        className="mr-2"
-                      >
-                        <line x1="12" x2="12" y1="5" y2="19" />
-                        <line x1="5" x2="19" y1="12" y2="12" />
-                      </svg>
-                      Add Media
-                    </Button>
-                  </>
+                  <Button onClick={() => setIsAddModalOpen(true)}>
+                    <Plus className="mr-2 h-4 w-4" />
+                    Add Media
+                  </Button>
                 )}
-
                 <ThemeToggle />
               </div>
             </div>
 
-            {/* Toolbar - sort + type filter */}
+            {/* Desktop toolbar - sort, TV mode, type filter */}
             {selectedList && (
-              <div className="px-3 py-2 md:px-6 md:py-2 border-t border-border">
+              <div className="hidden md:block px-6 py-2 border-t border-border">
                 <div className="flex flex-wrap items-center gap-2">
                   {selectedList.description && (
-                    <p className="w-full text-xs text-muted-foreground hidden md:block mb-1">
+                    <p className="w-full text-xs text-muted-foreground mb-1">
                       {selectedList.description}
                     </p>
                   )}
                   <div className="flex items-center gap-1.5">
                     <ArrowUpDown className="h-3.5 w-3.5 text-muted-foreground" />
-                    <Select
-                      value={currentSort}
-                      onValueChange={(value) =>
-                        setSortByPerList((prev) => ({
-                          ...prev,
-                          [selectedListId!.toString()]: value as SortOption,
-                        }))
-                      }
-                    >
-                      <SelectTrigger className="h-8 w-[140px] text-xs">
+                    <Select value={currentSort} onValueChange={(v) => setSort(v as SortOption)}>
+                      <SelectTrigger className="h-8 w-[156px] text-xs">
                         <SelectValue placeholder="Sort by" />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="added">Date added</SelectItem>
-                        <SelectItem value="release">Release year</SelectItem>
-                        <SelectItem value="rating">Rating</SelectItem>
-                        <SelectItem value="alpha">A–Z</SelectItem>
-                        <SelectItem value="priority">Priority</SelectItem>
+                        {SORT_OPTIONS.map(({ value, label }) => (
+                          <SelectItem key={value} value={value}>
+                            {label}
+                          </SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
+                  </div>
+                  <div className="flex items-center rounded-lg border border-border bg-muted/30 p-1 gap-1">
+                    {TYPE_FILTER_OPTIONS.map(({ value, label, icon: Icon }) => (
+                      <button
+                        key={value}
+                        type="button"
+                        onClick={() => setTypeFilter(value)}
+                        className={cn(
+                          "inline-flex items-center justify-center gap-2 rounded-md px-5 py-2.5 text-sm font-medium transition-colors",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
+                          typeFilter === value
+                            ? "bg-background text-foreground shadow-sm"
+                            : "cursor-pointer text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+                        )}
+                        title={label}
+                        aria-label={label}
+                        aria-pressed={typeFilter === value}
+                      >
+                        <Icon className="h-4 w-4" />
+                        <span>{label}</span>
+                      </button>
+                    ))}
                   </div>
                   {typeFilter === "tv" && (
                     <div
@@ -1297,7 +1297,7 @@ export default function DashboardPage() {
                             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
                             tvMode === value
                               ? "bg-background text-foreground shadow-sm"
-                              : "text-muted-foreground hover:text-foreground hover:bg-background/60"
+                              : "cursor-pointer text-muted-foreground hover:bg-accent hover:text-accent-foreground"
                           )}
                           title={title}
                           aria-pressed={tvMode === value}
@@ -1307,29 +1307,74 @@ export default function DashboardPage() {
                       ))}
                     </div>
                   )}
-                  <div className="flex w-full sm:w-auto items-center rounded-lg border border-border bg-muted/30 p-1 gap-1">
-                    {TYPE_FILTER_OPTIONS.map(({ value, label, icon: Icon }) => (
-                      <button
-                        key={value}
-                        type="button"
-                        onClick={() => setTypeFilter(value)}
-                        className={cn(
-                          "flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-md px-5 py-2.5 text-sm font-medium transition-colors",
-                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
-                          typeFilter === value
-                            ? "bg-background text-foreground shadow-sm"
-                            : "text-muted-foreground hover:text-foreground hover:bg-background/60"
-                        )}
-                        title={label}
-                        aria-label={label}
-                        aria-pressed={typeFilter === value}
-                      >
-                        <Icon className="h-4 w-4" />
-                        <span>{label}</span>
-                      </button>
-                    ))}
-                  </div>
                 </div>
+              </div>
+            )}
+
+            {/* Section tabs (+ sort on mobile) - pinned in the fixed header */}
+            {selectedList && (
+              <div className="flex items-center gap-2 px-2 pb-2 md:px-6">
+                <TabsList
+                  className={cn(
+                    "flex-1 md:flex-none grid md:inline-flex h-auto md:h-9 p-1 gap-1",
+                    showCurrentTab ? "grid-cols-3" : "grid-cols-2"
+                  )}
+                >
+                  {showCurrentTab && (
+                    <TabsTrigger value="current" className="text-xs sm:text-sm px-2 sm:px-3">
+                      Current
+                      {(tabCounts?.current ?? 0) > 0 && (
+                        <span className="ml-1.5 text-[10px] tabular-nums text-muted-foreground">
+                          {tabCounts?.current}
+                        </span>
+                      )}
+                    </TabsTrigger>
+                  )}
+                  <TabsTrigger value="havent_started" className="text-xs sm:text-sm px-2 sm:px-3">
+                    Haven&apos;t Started
+                    {(tabCounts?.havent_started ?? 0) > 0 && (
+                      <span className="ml-1.5 text-[10px] tabular-nums text-muted-foreground">
+                        {tabCounts?.havent_started}
+                      </span>
+                    )}
+                  </TabsTrigger>
+                  <TabsTrigger value="finished" className="text-xs sm:text-sm px-2 sm:px-3">
+                    Finished
+                    {(tabCounts?.finished ?? 0) > 0 && (
+                      <span className="ml-1.5 text-[10px] tabular-nums text-muted-foreground">
+                        {tabCounts?.finished}
+                      </span>
+                    )}
+                  </TabsTrigger>
+                </TabsList>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      className="md:hidden relative h-9 w-9 shrink-0"
+                      aria-label={`Sort: ${SORT_OPTIONS.find((o) => o.value === currentSort)?.label}`}
+                    >
+                      <ArrowUpDown className="h-4 w-4" />
+                      {currentSort !== "updated" && (
+                        <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-[var(--primary-500)]" />
+                      )}
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-48">
+                    <DropdownMenuLabel>Sort by</DropdownMenuLabel>
+                    <DropdownMenuRadioGroup
+                      value={currentSort}
+                      onValueChange={(v) => setSort(v as SortOption)}
+                    >
+                      {SORT_OPTIONS.map(({ value, label }) => (
+                        <DropdownMenuRadioItem key={value} value={value}>
+                          {label}
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
             )}
           </div>
@@ -1461,7 +1506,7 @@ export default function DashboardPage() {
           open={isEditListDialogOpen && !!canEdit && !!selectedList}
           onOpenChange={setIsEditListDialogOpen}
         />
-      </div>
+      </Tabs>
     </div>
   );
 }

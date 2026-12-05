@@ -263,6 +263,7 @@ export async function applyEpisodeChanges(
   }
   if (!after.complete && before.complete && !keepShowDates) patch.finishedAt = undefined;
 
+  if (touchList) patch.updatedAt = now;
   await ctx.db.patch(item._id, patch);
   if (touchList) await ctx.db.patch(item.listId, { updatedAt: now });
 

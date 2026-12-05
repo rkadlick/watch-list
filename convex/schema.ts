@@ -195,6 +195,9 @@ export default defineSchema({
     droppedAtEpisode: v.optional(v.number()),
     // Manual sort order within sections
     sortOrder: v.optional(v.number()),
+    // Last user edit to this item (status, progress, rating, notes, dates…).
+    // TMDB-side changes are tracked by pendingChanges[].detectedAt.
+    updatedAt: v.optional(v.number()),
     // TMDB change tracking — snapshot for diffing on refresh
     mediaSnapshot: v.optional(
       v.object({

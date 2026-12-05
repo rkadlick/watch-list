@@ -55,6 +55,17 @@ function canView(role: "creator" | "admin" | "viewer" | null): boolean {
   return role !== null;
 }
 
+// Record user activity on an item (drives the "Recently updated" sort) and
+// bump the parent list's updatedAt
+async function touchListItem(
+  ctx: MutationCtx,
+  item: { _id: Id<"listItems">; listId: Id<"lists"> },
+  now = Date.now()
+) {
+  await ctx.db.patch(item._id, { updatedAt: now });
+  await ctx.db.patch(item.listId, { updatedAt: now });
+}
+
 export const getListItems = query({
   args: {
     listId: v.id("lists"),
@@ -239,9 +250,7 @@ export const updateStatus = mutation({
     }
 
     // Update list's updatedAt timestamp
-    await ctx.db.patch(listItem.listId, {
-      updatedAt: Date.now(),
-    });
+    await touchListItem(ctx, listItem);
   },
 });
 
@@ -410,9 +419,7 @@ export const updateRating = mutation({
       rating: validatedRating,
     });
 
-    await ctx.db.patch(listItem.listId, {
-      updatedAt: Date.now(),
-    });
+    await touchListItem(ctx, listItem);
   },
 });
 
@@ -455,9 +462,7 @@ export const updateNotes = mutation({
       notes: validatedNotes,
     });
 
-    await ctx.db.patch(listItem.listId, {
-      updatedAt: Date.now(),
-    });
+    await touchListItem(ctx, listItem);
   },
 });
 
@@ -495,9 +500,7 @@ export const updatePriority = mutation({
       priority: args.priority,
     });
 
-    await ctx.db.patch(listItem.listId, {
-      updatedAt: Date.now(),
-    });
+    await touchListItem(ctx, listItem);
   },
 });
 
@@ -536,9 +539,7 @@ export const updateTags = mutation({
       tags: validatedTags,
     });
 
-    await ctx.db.patch(listItem.listId, {
-      updatedAt: Date.now(),
-    });
+    await touchListItem(ctx, listItem);
   },
 });
 
@@ -596,9 +597,7 @@ export const updateDates = mutation({
 
     await ctx.db.patch(args.listItemId, updates);
 
-    await ctx.db.patch(listItem.listId, {
-      updatedAt: Date.now(),
-    });
+    await touchListItem(ctx, listItem);
   },
 });
 
@@ -669,9 +668,7 @@ export const updateSeasonRating = mutation({
       seasonProgress: newProgress,
     });
 
-    await ctx.db.patch(listItem.listId, {
-      updatedAt: Date.now(),
-    });
+    await touchListItem(ctx, listItem);
   },
 });
 
@@ -746,9 +743,7 @@ export const updateSeasonNotes = mutation({
       seasonProgress: newProgress,
     });
 
-    await ctx.db.patch(listItem.listId, {
-      updatedAt: Date.now(),
-    });
+    await touchListItem(ctx, listItem);
   },
 });
 
@@ -842,9 +837,7 @@ export const updateSeasonDates = mutation({
       seasonProgress: newProgress,
     });
 
-    await ctx.db.patch(listItem.listId, {
-      updatedAt: Date.now(),
-    });
+    await touchListItem(ctx, listItem);
   },
 });
 
@@ -1170,7 +1163,7 @@ export const removeEpisodeRewatch = mutation({
     if (watch.pass === currentPass) throw new Error("Unmark the episode instead");
 
     await ctx.db.delete(args.watchId);
-    await ctx.db.patch(listItem.listId, { updatedAt: Date.now() });
+    await touchListItem(ctx, listItem);
   },
 });
 
@@ -1390,7 +1383,7 @@ export const logWatchEntry = mutation({
     }
 
     await ctx.db.patch(args.listItemId, patch);
-    await ctx.db.patch(listItem.listId, { updatedAt: Date.now() });
+    await touchListItem(ctx, listItem);
   },
 });
 
@@ -1477,7 +1470,7 @@ export const removeWatchEntry = mutation({
     }
 
     await ctx.db.patch(args.listItemId, patch);
-    await ctx.db.patch(listItem.listId, { updatedAt: Date.now() });
+    await touchListItem(ctx, listItem);
   },
 });
 

@@ -330,3 +330,28 @@ export function getDefaultDashboardTab<T>(
 export function getHaventStartedCount<T>(sections: DashboardSections<T>): number {
   return sections.haventStartedReady.length + sections.haventStartedComingSoon.length;
 }
+
+interface ActivityFields {
+  _creationTime: number;
+  updatedAt?: number;
+  startedAt?: number;
+  finishedAt?: number;
+  pendingChanges?: Array<{ detectedAt: number }>;
+}
+
+/**
+ * Most recent activity on an item, for the "Recently updated" sort: the
+ * latest of a user edit (`updatedAt`) or a TMDB change picked up on refresh
+ * (`pendingChanges[].detectedAt`). Items edited before `updatedAt` existed
+ * fall back to when they were added, started or finished.
+ */
+export function getLastActivityAt(item: ActivityFields): number {
+  const userActivity =
+    item.updatedAt ??
+    Math.max(item._creationTime, item.startedAt ?? 0, item.finishedAt ?? 0);
+  const siteActivity = Math.max(
+    0,
+    ...(item.pendingChanges ?? []).map((c) => c.detectedAt)
+  );
+  return Math.max(userActivity, siteActivity);
+}
